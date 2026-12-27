@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -104,7 +105,9 @@ fun SolemBottomBar(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(horizontal = 6.dp)
+                        modifier = Modifier
+                            .padding(horizontal = 6.dp)
+                            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
                     ) {
                         Icon(
                             imageVector = tab.icon,

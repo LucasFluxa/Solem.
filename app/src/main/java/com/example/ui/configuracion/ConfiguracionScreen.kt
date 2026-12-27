@@ -98,6 +98,7 @@ fun ConfiguracionScreen(
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val userPrefs by userPreferencesRepository.userPreferencesFlow.collectAsState()
+    val periodosDisponibles by repository.getPeriodosList().collectAsState(initial = emptyList())
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -141,6 +142,7 @@ fun ConfiguracionScreen(
     var showCampusSheet by remember { mutableStateOf(false) }
     var showPeriodoSheet by remember { mutableStateOf(false) }
     var carreraQuery by remember { mutableStateOf("") }
+    var showImportarSiga by remember { mutableStateOf(false) }
 
     val distinctCarreras = remember(carreras) {
         carreras.distinctBy { it.id }
@@ -168,6 +170,15 @@ fun ConfiguracionScreen(
         }
     }
 
+    if (showImportarSiga) {
+        ImportarSiga(
+            repository = repository,
+            userPreferencesRepository = userPreferencesRepository,
+            onClose = { showImportarSiga = false }
+        )
+        return
+    }
+
     Scaffold(
         containerColor = SolemBackground,
         modifier = modifier.fillMaxSize()
@@ -192,6 +203,13 @@ fun ConfiguracionScreen(
                     color = SolemTextMuted
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+            }
+
+            item {
+                Button(
+                    onClick = { showImportarSiga = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Importar desde SIGA") }
             }
 
             // 1. Sede / Campus
@@ -389,7 +407,7 @@ fun ConfiguracionScreen(
                                         color = SolemTextPrimary,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    if (userPrefs.selectedPeriodo == "2026-2") {
+                                    if (userPrefs.selectedPeriodo == userPrefs.periodoReciente) {
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Box(
                                             modifier = Modifier
@@ -398,7 +416,7 @@ fun ConfiguracionScreen(
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                         ) {
                                             Text(
-                                                text = "Actual",
+                                                text = "Más reciente",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = SolemAccentEmerald,
                                                 fontSize = 10.sp,
@@ -1128,14 +1146,15 @@ fun ConfiguracionScreen(
 
     // Modal para Selección de Periodo Académico
     if (showPeriodoSheet) {
-        val periodos = listOf(
-            "2026-2" to "Segundo Semestre 2026 (Semestre Actual)",
-            "2026-1" to "Primer Semestre 2026",
-            "2025-2" to "Segundo Semestre 2025",
-            "2025-1" to "Primer Semestre 2025",
-            "2024-2" to "Segundo Semestre 2024",
-            "2024-1" to "Primer Semestre 2024"
-        )
+        val periodos = periodosDisponibles.map { codigo ->
+            val anio = codigo.substringBefore("-")
+            val nombre = when (codigo.substringAfter("-")) {
+                "1" -> "Primer Semestre $anio"
+                "2" -> "Segundo Semestre $anio"
+                else -> "Tercer Periodo $anio"
+            }
+            codigo to nombre
+        }
         ModalBottomSheet(
             onDismissRequest = { showPeriodoSheet = false },
             containerColor = SolemSurfaceCard,
@@ -1187,7 +1206,7 @@ fun ConfiguracionScreen(
                                         color = SolemTextPrimary,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    if (periodoCode == "2026-2") {
+                                    if (periodoCode == userPrefs.periodoReciente) {
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Box(
                                             modifier = Modifier
@@ -1196,7 +1215,7 @@ fun ConfiguracionScreen(
                                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                                         ) {
                                             Text(
-                                                text = "Actual",
+                                                text = "Más reciente",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = SolemAccentEmerald,
                                                 fontSize = 10.sp,

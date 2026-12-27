@@ -1,5 +1,8 @@
 package com.example.ui.malla
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -725,7 +728,7 @@ fun MallaRamoCard(
     val cardHeight = 106.dp
 
     // Fondo y Colores de Texto según esté Aprobado o Pendiente
-    val (bgColor, textColor, subTextColor) = remember(isAprobado) {
+    val (fondoFinal, textColor, subTextColor) = remember(isAprobado) {
         if (isAprobado) {
             Triple(SolemMallaAprobadoBg, SolemMallaAprobadoText, SolemMallaAprobadoText.copy(alpha = 0.85f))
         } else {
@@ -734,7 +737,7 @@ fun MallaRamoCard(
     }
 
     // Determinar Borde según Relaciones de Selección
-    val (borderWidth, borderColor) = remember(isSelected, isPrereqOfSelected, isHabilitadoBySelected, isCorreqOfSelected) {
+    val (anchoFinal, bordeFinal) = remember(isSelected, isPrereqOfSelected, isHabilitadoBySelected, isCorreqOfSelected) {
         when {
             isSelected -> 3.dp to Color.White
             isPrereqOfSelected -> 2.5.dp to ColorPrerrequisito
@@ -754,6 +757,11 @@ fun MallaRamoCard(
             else -> SolemAccentCyan
         }
     }
+
+    // Aprobar o seleccionar un ramo cambia de color suavemente
+    val bgColor by animateColorAsState(fondoFinal, tween(260), label = "fondoRamo")
+    val borderColor by animateColorAsState(bordeFinal, tween(200), label = "bordeRamo")
+    val borderWidth by animateDpAsState(anchoFinal, tween(200), label = "anchoRamo")
 
     Box(
         modifier = modifier

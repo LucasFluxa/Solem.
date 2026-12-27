@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.dto.HorariosRootDto
 import android.util.Log
 import androidx.room.withTransaction
 import com.example.data.api.UsmApiService
@@ -12,12 +13,16 @@ import com.example.data.local.entity.ParaleloEntity
 import com.example.data.local.entity.ProfesorEntity
 import com.example.data.local.entity.ReviewEntity
 import com.example.data.preferences.UserPreferencesRepository
+import com.example.utils.dictaBloque
 import com.example.utils.toTitleCase
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.map
 import android.content.Context
 import kotlinx.coroutines.withContext
@@ -29,6 +34,11 @@ class UsmDataRepositoryImpl(
     private val userPreferencesRepository: UserPreferencesRepository? = null,
     private val context: Context? = null
 ) : UsmDataRepository {
+
+    private companion object {
+        // La app y la tarea en segundo plano crean repositorios distintos
+        val syncMutex = Mutex()
+    }
 
     private val asignaturaDao = database.asignaturaDao()
     private val horarioDao = database.horarioDao()
@@ -126,25 +136,11 @@ class UsmDataRepositoryImpl(
     override fun getBloquesByProfesor(profesorName: String): Flow<List<BloqueHorarioEntity>> =
         horarioDao.getBloquesByProfesor(profesorName)
 
-    override fun getBloquesForProfesor(profesor: ProfesorEntity): Flow<List<BloqueHorarioEntity>> {
-        val aliasList = (profesor.aliases?.split("|") ?: emptyList()) + listOf(profesor.name)
-        val cleanAliases = aliasList.map { it.trim().uppercase() }.filter { it.length >= 3 }
-        val siglas = (profesor.ramosImpartidos?.split(",") ?: emptyList()).map { it.trim().uppercase() }.filter { it.isNotBlank() }
-
-        return if (siglas.isNotEmpty()) {
-            horarioDao.getBloquesBySiglas(siglas).map { list ->
-                val matched = list.filter { b ->
-                    val bProf = b.profesor?.uppercase()?.trim() ?: ""
-                    cleanAliases.any { alias -> bProf.contains(alias) || alias.contains(bProf) } ||
-                            (bProf.isNotBlank() && cleanAliases.any { alias ->
-                                val words = alias.split(" ").filter { it.length >= 4 }
-                                words.any { w -> bProf.contains(w) }
-                            })
-                }
-                if (matched.isNotEmpty()) matched else list
-            }
-        } else {
-            horarioDao.getBloquesByProfesor(profesor.name)
+    override fun getBloquesForProfesor(profesor: ProfesorEntity, periodo: String): Flow<List<BloqueHorarioEntity>> {
+        val siglas = profesor.ramosImpartidos.orEmpty().split(",").map { it.trim().uppercase() }.filter { it.isNotBlank() }
+        if (siglas.isEmpty()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return horarioDao.getBloquesBySiglas(siglas).map { list ->
+            list.filter { it.periodo == periodo && dictaBloque(profesor.name, it.profesor) }
         }
     }
 
@@ -170,13 +166,19 @@ class UsmDataRepositoryImpl(
         asignaturaDao.count() > 0 && carreraPlanDao.count() > 0 && horarioDao.countBloques() > 500
     }
 
-    override suspend fun syncAllData(forceRefresh: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun syncAllData(forceRefresh: Boolean): Result<Unit> = syncMutex.withLock {
+        val resultado = sincronizar(forceRefresh)
+        // También cuando no hubo descarga, para tener al día el periodo por defecto
+        withContext(Dispatchers.IO) {
+            userPreferencesRepository?.updatePeriodoReciente(horarioDao.getPeriodosList().first())
+        }
+        resultado
+    }
+
+    private suspend fun sincronizar(forceRefresh: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val totalBloquesLocal = horarioDao.countBloques()
-            if (!forceRefresh && isDataAvailable()) {
-                Log.d("UsmDataRepository", "Datos locales ya disponibles en Room ($totalBloquesLocal bloques). Carga instantánea lista.")
-                return@withContext Result.success(Unit)
-            }
+            val hayDatos = isDataAvailable()
 
             // Inicializar catálogo base de carreras/asignaturas mínimas solo si la base de datos está completamente vacía
             val defaultSiglas = DEFAULT_USM_CARRERAS.flatMap { it.siglas }.toSet()
@@ -209,7 +211,22 @@ class UsmDataRepositoryImpl(
 
             val currentPrefs = userPreferencesRepository?.userPreferencesFlow?.firstOrNull()
             val localVersion = currentPrefs?.lastDataVersion ?: 0
-            val localUnix = currentPrefs?.lastSyncUnix ?: 0L
+            val localUnix = userPreferencesRepository?.lastSyncUnix() ?: 0L
+
+            // Periodos incluidos en el APK que la fuente remota todavía no publica
+            val extra = loadAssetParameterized<HorariosRootDto>("horario_extra.json", horariosRootType()).orEmpty()
+            val periodosGuardados = horarioDao.getPeriodosList().first().toSet()
+            val faltaExtra = periodosDe(extra).any { it !in periodosGuardados }
+
+            // Con datos guardados, solo se descarga si SIGA publicó algo más nuevo
+            if (!forceRefresh && !faltaExtra && hayDatos && remoteUnix <= localUnix) {
+                Log.d("UsmDataRepository", "Datos al día ($totalBloquesLocal bloques, $localUnix).")
+                return@withContext Result.success(Unit)
+            }
+            // Sin internet, los assets del APK no deben pisar datos más nuevos ya descargados
+            if (hayDatos && targetUnix < localUnix) {
+                return@withContext Result.failure(Exception("Sin conexión: se conservan los datos actuales"))
+            }
 
             Log.d("UsmDataRepository", "Sincronizando datos oficiales desde SIGA (Target: v$targetVersion @ $targetUnix, Local: v$localVersion @ $localUnix, Fuente: ${if (isAssetFresher) "Asset Local 2026-08-29" else "Remoto"})...")
 
@@ -221,32 +238,34 @@ class UsmDataRepositoryImpl(
             val planesDto: List<com.example.data.dto.CarreraDto>? = if (isAssetFresher) {
                 loadAssetParameterized("planes_carreras.json", planesType)
             } else {
-                runCatching { apiService.getPlanesCarreras() }.getOrNull() ?: loadAssetParameterized("planes_carreras.json", planesType)
+                runCatching { apiService.getPlanesCarreras() }.getOrNull() ?: if (hayDatos) return@withContext Result.failure(Exception("Descarga incompleta: planes_carreras")) else loadAssetParameterized("planes_carreras.json", planesType)
             }
 
             val programasDto: Map<String, Map<String, Map<String, Map<String, com.example.data.dto.AsignaturaProgramaDto>>>>? = if (isAssetFresher) {
                 loadAssetParameterized("programas_academicos.json", programasType)
             } else {
-                runCatching { apiService.getProgramasAcademicos() }.getOrNull() ?: loadAssetParameterized("programas_academicos.json", programasType)
+                runCatching { apiService.getProgramasAcademicos() }.getOrNull() ?: if (hayDatos) return@withContext Result.failure(Exception("Descarga incompleta: programas_academicos")) else loadAssetParameterized("programas_academicos.json", programasType)
             }
 
             val horarioDto: Map<String, Map<String, Map<String, Map<String, Map<String, com.example.data.dto.ParaleloDetailDto>>>>>? = if (isAssetFresher) {
                 loadAssetParameterized("horario_asignaturas.json", horarioType)
             } else {
-                runCatching { apiService.getHorarios() }.getOrNull() ?: loadAssetParameterized("horario_asignaturas.json", horarioType)
+                runCatching { apiService.getHorarios() }.getOrNull() ?: if (hayDatos) return@withContext Result.failure(Exception("Descarga incompleta: horario_asignaturas")) else loadAssetParameterized("horario_asignaturas.json", horarioType)
             }
+
+            val horarios = combinarHorarios(horarioDto, extra)
 
             val profesoresDto: Map<String, com.example.data.dto.ProfesorDto>? = if (isAssetFresher) {
                 loadAssetParameterized("professors_view.json", profesoresType)
             } else {
-                runCatching { apiService.getProfessors() }.getOrNull() ?: loadAssetParameterized("professors_view.json", profesoresType)
+                runCatching { apiService.getProfessors() }.getOrNull() ?: if (hayDatos) return@withContext Result.failure(Exception("Descarga incompleta: professors_view")) else loadAssetParameterized("professors_view.json", profesoresType)
             }
 
             val reviewsType = Types.newParameterizedType(List::class.java, com.example.data.dto.ReviewProcessedDto::class.java)
             val reviewsDto: List<com.example.data.dto.ReviewProcessedDto>? = if (isAssetFresher) {
                 loadAssetParameterized("reviews_processed.json", reviewsType)
             } else {
-                runCatching { apiService.getReviews() }.getOrNull() ?: loadAssetParameterized("reviews_processed.json", reviewsType)
+                runCatching { apiService.getReviews() }.getOrNull() ?: if (hayDatos) return@withContext Result.failure(Exception("Descarga incompleta: reviews_processed")) else loadAssetParameterized("reviews_processed.json", reviewsType)
             }
 
             // 1. Programas y Nombres de Asignaturas
@@ -474,7 +493,7 @@ class UsmDataRepositoryImpl(
             val bloquesList = mutableListOf<BloqueHorarioEntity>()
             val profAccumulatorMap = mutableMapOf<String, SigaProfAccumulator>()
 
-            horarioDto?.forEach { (campus, jornadas) ->
+            horarios.forEach { (campus, jornadas) ->
                 jornadas.forEach { (jornada, periodos) ->
                     periodos.forEach { (periodo, asignaturas) ->
                         asignaturas.forEach { (siglaRaw, paralelos) ->
@@ -570,7 +589,9 @@ class UsmDataRepositoryImpl(
                                             campus = canonicalCampus,
                                             dia = b.dia ?: 0,
                                             bloque = b.bloque ?: 0,
-                                            profesor = cleanProf,
+                                            // Si el bloque no trae nombre, se usa el del paralelo
+                                            profesor = cleanProf?.takeUnless { it.equals("Sin profesor", ignoreCase = true) }
+                                                ?: det.profesor?.joinToString(", ")?.takeIf { it.isNotBlank() },
                                             sala = cleanSala,
                                             tipo = cleanTipo,
                                             periodo = periodo
@@ -601,7 +622,6 @@ class UsmDataRepositoryImpl(
                                     acc.sedes.add(canonicalCampus)
                                     acc.siglas.add(sigla)
                                     acc.aliases.add(trimmed.uppercase())
-                                    acc.aliases.addAll(blockProfs)
                                     acc.totalBloques += (det.horario?.size ?: 0)
                                     if (acc.departamento.isNullOrBlank() && !depto.isNullOrBlank()) {
                                         acc.departamento = depto
@@ -693,8 +713,6 @@ class UsmDataRepositoryImpl(
                     carreraPlanDao.clearCarreras()
                     carreraPlanDao.insertCarreras(finalCarreras)
                 }
-                
-                System.gc()
 
                 if (paralelosList.isNotEmpty()) {
                     val finalParalelos = paralelosList.distinctBy { it.id }
@@ -705,8 +723,6 @@ class UsmDataRepositoryImpl(
                     horarioDao.insertParalelos(finalParalelos)
                     horarioDao.insertBloques(finalBloques)
                 }
-                
-                System.gc()
 
                 if (profesoresList.isNotEmpty()) {
                     profesorDao.clearProfesores()
@@ -717,8 +733,6 @@ class UsmDataRepositoryImpl(
                     reviewDao.clearReviews()
                     reviewDao.insertReviews(reviewsList)
                 }
-                
-                System.gc()
             }
 
             if (paralelosList.isEmpty() && planesDto == null) {

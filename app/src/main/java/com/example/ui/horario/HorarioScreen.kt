@@ -1,5 +1,8 @@
 package com.example.ui.horario
 
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -182,32 +185,6 @@ fun HorarioScreen(
         }
     }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(miHorarioBloques, userPrefs.notificacionesClaseActivas, userPrefs.minutosAnticipacionNotificacion) {
-        val entityList = miHorarioBloques.map {
-            com.example.data.local.entity.BloqueHorarioEntity(
-                paraleloId = "${it.campus}_${it.periodo}_${it.sigla}_${it.paralelo}",
-                sigla = it.sigla,
-                paralelo = it.paralelo,
-                campus = it.campus ?: "",
-                dia = it.dia,
-                bloque = it.bloque,
-                profesor = it.profesor,
-                sala = it.sala,
-                tipo = it.tipo ?: "Cátedra",
-                periodo = it.periodo
-            )
-        }
-        val namesMap = miHorarioBloques.associate { it.sigla to it.asignaturaNombre }
-        com.example.notification.ClassNotificationHelper.scheduleClassReminders(
-            context = context,
-            bloques = entityList,
-            nombresAsignaturas = namesMap,
-            enabled = userPrefs.notificacionesClaseActivas,
-            minutesBefore = userPrefs.minutosAnticipacionNotificacion
-        )
-    }
-
     LaunchedEffect(activeDias) {
         if (activeDias.none { it.first == selectedDay }) {
             viewModel.selectDay(activeDias.firstOrNull()?.first ?: 0)
@@ -215,6 +192,19 @@ fun HorarioScreen(
     }
 
     val availableAsignaturas by viewModel.availableAsignaturas.collectAsState()
+
+    var verSalas by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (verSalas) {
+        val bloquesSede by viewModel.campusBloques.collectAsState()
+        val preferencias by viewModel.userPreferences.collectAsState()
+        SalasLibresScreen(
+            bloques = bloquesSede,
+            sede = preferencias.selectedCampus,
+            periodo = preferencias.selectedPeriodo,
+            onClose = { verSalas = false }
+        )
+        return
+    }
 
     Scaffold(
         containerColor = SolemBackground,
@@ -315,9 +305,13 @@ fun HorarioScreen(
                     }
                 }
             }
+            androidx.compose.material3.TextButton(onClick = { verSalas = true }) {
+                Text("Ver salas libres ›", color = SolemPrimaryBlueLight)
+            }
 
             // Alerta de Topes de Horario (si existen)
-            if (topesDeHorario.isNotEmpty()) {
+            androidx.compose.animation.AnimatedVisibility(visible = topesDeHorario.isNotEmpty()) {
+                Column {
                 Spacer(modifier = Modifier.height(10.dp))
                 Box(
                     modifier = Modifier
@@ -357,9 +351,16 @@ fun HorarioScreen(
                         }
                     }
                 }
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+
+            val (proxima, ahora) = rememberProximaClase(miHorarioBloques)
+            if (proxima != null) {
+                ProximaClaseCard(proxima, ahora, miHorarioBloques, onClick = { selectedDetailClass = it })
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             var isLoadingDelay by remember { mutableStateOf(true) }
             LaunchedEffect(Unit) {
@@ -368,10 +369,13 @@ fun HorarioScreen(
             }
 
             AnimatedContent(
-                targetState = miHorarioBloques.isEmpty(),
+                targetState = if (miHorarioBloques.isEmpty()) null else viewMode,
+                transitionSpec = {
+                    (fadeIn(tween(240)) + scaleIn(tween(240), initialScale = 0.96f)) togetherWith fadeOut(tween(120))
+                },
                 label = "HorarioContentAnimation"
-            ) { isEmpty ->
-                if (isEmpty) {
+            ) { modo ->
+                if (modo == null) {
                     if (!isLoadingDelay) {
                         Box(
                             modifier = Modifier
@@ -433,13 +437,14 @@ fun HorarioScreen(
                         Box(modifier = Modifier.fillMaxWidth().fillMaxSize())
                     }
                 } else {
-                    if (viewMode == HorarioViewMode.SEMANAL_MATRIZ) {
+                    if (modo == HorarioViewMode.SEMANAL_MATRIZ) {
                         HorarioSemanalMatrixGrid(
                             miHorarioBloques = miHorarioBloques,
                             topes = topesDeHorario,
                             activeDias = activeDias,
                             activeBloques = activeBloques,
                             onSelectClass = { selectedDetailClass = it },
+                            destacada = proxima?.clase,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -603,7 +608,17 @@ fun HorarioScreen(
                     .fillMaxWidth()
                     .padding(20.dp)
             ) {
-                if (selectedAsignaturaForEnroll == null) {
+                AnimatedContent(
+                    targetState = selectedAsignaturaForEnroll,
+                    transitionSpec = {
+                        val sentido = if (targetState != null) 1 else -1
+                        (slideInHorizontally(tween(260)) { sentido * it / 4 } + fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally(tween(260)) { -sentido * it / 4 } + fadeOut(tween(120)))
+                    },
+                    label = "PasoAnadirRamo"
+                ) { elegida ->
+                Column {
+                if (elegida == null) {
                     Text(
                         text = "Añadir a Mi Horario",
                         style = MaterialTheme.typography.headlineMedium,
@@ -635,6 +650,7 @@ fun HorarioScreen(
 
                             Row(
                                 modifier = Modifier
+                                    .animateItem()
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (isInscribed) SolemPrimaryBlue.copy(alpha = 0.2f) else SolemSurfaceVariant.copy(alpha = 0.5f))
@@ -693,9 +709,9 @@ fun HorarioScreen(
                         }
                     }
                 } else {
-                    val asig = selectedAsignaturaForEnroll!!
-                    val campusFilteredParalelos by viewModel.getParalelosForSigla(asig.sigla).collectAsState(initial = emptyList())
-                    val allParalelos by viewModel.getAllParalelosForSigla(asig.sigla).collectAsState(initial = emptyList())
+                    val asig = elegida
+                    val campusFilteredParalelos by remember(asig.sigla) { viewModel.getParalelosForSigla(asig.sigla) }.collectAsState(initial = emptyList())
+                    val allParalelos by remember(asig.sigla) { viewModel.getAllParalelosForSigla(asig.sigla) }.collectAsState(initial = emptyList())
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -806,7 +822,7 @@ fun HorarioScreen(
                                 .heightIn(max = 360.dp)
                         ) {
                             items(campusFilteredParalelos, key = { it.id }) { par ->
-                                val parBloques by viewModel.getBloquesForParalelo(par.id).collectAsState(initial = emptyList())
+                                val parBloques by remember(par.id) { viewModel.getBloquesForParalelo(par.id) }.collectAsState(initial = emptyList())
                                 val profs = parBloques.mapNotNull { it.profesor }.filter { it.isNotBlank() }.distinct()
                                 val profText = if (profs.isNotEmpty()) profs.joinToString(", ") else "Docente USM"
 
@@ -939,6 +955,8 @@ fun HorarioScreen(
                             }
                         }
                     }
+                }
+                }
                 }
                 Spacer(modifier = Modifier.height(20.dp))
             }
@@ -1195,9 +1213,11 @@ private val COURSE_PALETTE = listOf(
     Color(0xFF76FF03) to Color(0xFFCCFF90)  // Lime Electric
 )
 
+private val SUFIJO_SIGLA = Regex("[^0-9]+\$")
+
 fun getCourseColor(sigla: String): Pair<Color, Color> {
     val baseSigla = if (sigla.any { it.isDigit() }) {
-        sigla.replace(Regex("[^0-9]+\$"), "")
+        sigla.replace(SUFIJO_SIGLA, "")
     } else sigla
     val idx = (baseSigla.hashCode() and 0x7FFFFFFF) % COURSE_PALETTE.size
     return COURSE_PALETTE[idx]
@@ -1210,7 +1230,8 @@ fun HorarioSemanalMatrixGrid(
     activeDias: List<Pair<Int, String>>,
     activeBloques: List<BloqueSlot>,
     onSelectClass: (EnrolledClassBlock) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    destacada: ClaseDelDia? = null // la clase en curso o la siguiente
 ) {
     val horizontalScrollState = rememberScrollState()
     val verticalScrollState = rememberScrollState()
@@ -1356,11 +1377,21 @@ fun HorarioSemanalMatrixGrid(
                         val isIntercalado = matchingClasses.size > 1 && matchingClasses.all { it.semanaIntercalada != null }
                         val isTope = matchingClasses.size > 1 && !isIntercalado
 
+                        val esProxima = destacada != null && destacada.clase.dia == diaNum &&
+                                inicioDeBloque(slot.bloques.first()).let { it >= destacada.inicio && it < destacada.fin } &&
+                                matchingClasses.any {
+                                    it.sigla == destacada.clase.sigla && it.paralelo == destacada.clase.paralelo && it.tipo == destacada.clase.tipo
+                                }
+
                         Box(
                             modifier = Modifier
                                 .width(blockWidth)
                                 .height(rowHeight)
                                 .padding(horizontal = 2.dp)
+                                .then(
+                                    if (esProxima) Modifier.border(2.dp, SolemAccentCyan, RoundedCornerShape(8.dp))
+                                    else Modifier
+                                )
                         ) {
                             if (matchingClasses.isEmpty()) {
                                 // Celda Vacía

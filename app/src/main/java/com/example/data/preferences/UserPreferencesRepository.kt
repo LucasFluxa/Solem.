@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import androidx.compose.runtime.Immutable
 import java.io.IOException
+import kotlinx.coroutines.flow.first
 
 val Context.userDataStore: DataStore<Preferences> by preferencesDataStore(name = "user_preferences")
 
@@ -29,6 +30,7 @@ data class UserPreferences(
     val selectedCarreraNombre: String = "",
     val selectedPlanTipo: String = "NUEVA", // "NUEVA" o "ANTIGUA"
     val selectedPeriodo: String = "2026-2",
+    val periodoReciente: String = "2026-2", // el semestre más nuevo presente en los datos
     val misRamosInscritos: Set<String> = emptySet(), // Siglas inscritas en mi horario
     val misParalelosInscritos: Set<String> = emptySet(), // Formato "SIGLA:PARALELO:CAMPUS:PERIODO"
     val clasesIntercaladas: Set<String> = emptySet(), // Formato "SIGLA1:PAR1:SIGLA2:PAR2:FIRST_SIGLA"
@@ -50,6 +52,9 @@ class UserPreferencesRepository(private val context: Context) {
         val KEY_SELECTED_CARRERA_NOMBRE = stringPreferencesKey("selected_carrera_nombre")
         val KEY_SELECTED_PLAN_TIPO = stringPreferencesKey("selected_plan_tipo")
         val KEY_SELECTED_PERIODO = stringPreferencesKey("selected_periodo")
+        val KEY_PERIODO_RECIENTE = stringPreferencesKey("periodo_reciente")
+        // Semestre más nuevo que existía cuando el usuario eligió periodo a mano
+        val KEY_PERIODO_ELEGIDO_CON = stringPreferencesKey("periodo_elegido_con")
         val KEY_MIS_RAMOS_INSCRITOS = stringSetPreferencesKey("mis_ramos_inscritos")
         val KEY_MIS_PARALELOS_INSCRITOS = stringSetPreferencesKey("mis_paralelos_inscritos")
         val KEY_CLASES_INTERCALADAS = stringSetPreferencesKey("clases_intercaladas")
@@ -77,12 +82,16 @@ class UserPreferencesRepository(private val context: Context) {
             }
         }
         .map { preferences ->
+            val reciente = preferences[KEY_PERIODO_RECIENTE] ?: "2026-2"
             val mapped = UserPreferences(
                 selectedCampus = preferences[KEY_SELECTED_CAMPUS] ?: "Casa Central Valparaíso",
                 selectedCarreraCodigo = preferences[KEY_SELECTED_CARRERA_CODIGO] ?: "",
                 selectedCarreraNombre = preferences[KEY_SELECTED_CARRERA_NOMBRE] ?: "",
                 selectedPlanTipo = preferences[KEY_SELECTED_PLAN_TIPO] ?: "NUEVA",
-                selectedPeriodo = preferences[KEY_SELECTED_PERIODO] ?: "2026-2",
+                // La elección manual vale hasta que aparece un semestre nuevo
+                selectedPeriodo = preferences[KEY_SELECTED_PERIODO]
+                    ?.takeIf { preferences[KEY_PERIODO_ELEGIDO_CON] == reciente } ?: reciente,
+                periodoReciente = reciente,
                 misRamosInscritos = preferences[KEY_MIS_RAMOS_INSCRITOS] ?: emptySet(),
                 misParalelosInscritos = preferences[KEY_MIS_PARALELOS_INSCRITOS] ?: emptySet(),
                 clasesIntercaladas = preferences[KEY_CLASES_INTERCALADAS] ?: emptySet(),
@@ -113,7 +122,10 @@ class UserPreferencesRepository(private val context: Context) {
             preferences[KEY_SELECTED_CARRERA_CODIGO] = carreraCodigo
             preferences[KEY_SELECTED_CARRERA_NOMBRE] = carreraNombre
             preferences[KEY_SELECTED_PLAN_TIPO] = planTipo
-            preferences[KEY_SELECTED_PERIODO] = periodo ?: preferences[KEY_SELECTED_PERIODO] ?: "2026-2"
+            if (periodo != null) {
+                preferences[KEY_SELECTED_PERIODO] = periodo
+                preferences[KEY_PERIODO_ELEGIDO_CON] = preferences[KEY_PERIODO_RECIENTE] ?: "2026-2"
+            }
             preferences[KEY_IS_ONBOARDING_COMPLETED] = completed
         }
     }
@@ -147,8 +159,21 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun updatePeriodo(periodo: String) {
         context.userDataStore.edit { preferences ->
             preferences[KEY_SELECTED_PERIODO] = periodo
+            preferences[KEY_PERIODO_ELEGIDO_CON] = preferences[KEY_PERIODO_RECIENTE] ?: "2026-2"
         }
     }
+
+    /** Se llama tras sincronizar. El periodo 3 (corto) solo se usa si no hay otro. */
+    suspend fun updatePeriodoReciente(periodos: List<String>) {
+        val reciente = periodos.filter { it.endsWith("-1") || it.endsWith("-2") }.maxOrNull()
+            ?: periodos.maxOrNull() ?: return
+        context.userDataStore.edit { preferences ->
+            preferences[KEY_PERIODO_RECIENTE] = reciente
+        }
+    }
+
+    /** Lee directo del disco: el StateFlow puede no haber cargado todavía. */
+    suspend fun lastSyncUnix(): Long = context.userDataStore.data.first()[KEY_LAST_SYNC_UNIX] ?: 0L
 
     suspend fun updateNotificationSettings(enabled: Boolean, minutesBefore: Int) {
         context.userDataStore.edit { preferences ->
@@ -157,7 +182,7 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun enrollParalelo(sigla: String, paralelo: String, campus: String, periodo: String = "2026-2") {
+    suspend fun enrollParalelo(sigla: String, paralelo: String, campus: String, periodo: String = userPreferencesFlow.value.selectedPeriodo) {
         val cleanSigla = sigla.trim().uppercase()
         context.userDataStore.edit { preferences ->
             val currentRamos = preferences[KEY_MIS_RAMOS_INSCRITOS]?.toMutableSet() ?: mutableSetOf()

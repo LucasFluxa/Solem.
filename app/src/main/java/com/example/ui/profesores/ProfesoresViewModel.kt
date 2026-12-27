@@ -10,6 +10,7 @@ import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.UsmDataRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -66,24 +67,25 @@ class ProfesoresViewModel(
         _isFilteredByPreference.value = filteredByPreference
     }
 
-    fun selectProfesor(profesor: ProfesorEntity?) {
-        if (profesor == null) {
-            _uiState.value = _uiState.value.copy(
-                selectedProfesor = null,
-                profesorReviews = emptyList(),
-                profesorBloques = emptyList()
-            )
-            return
-        }
+    private var detailJob: Job? = null
 
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(selectedProfesor = profesor)
-            repository.getReviewsForProfesor(profesor.name).collect { reviews ->
-                _uiState.value = _uiState.value.copy(profesorReviews = reviews)
+    fun selectProfesor(profesor: ProfesorEntity?) {
+        // Deja de escuchar al profesor anterior para que no pise los datos del nuevo
+        detailJob?.cancel()
+        _uiState.value = _uiState.value.copy(
+            selectedProfesor = profesor,
+            profesorReviews = emptyList(),
+            profesorBloques = emptyList()
+        )
+        if (profesor == null) return
+
+        detailJob = viewModelScope.launch {
+            launch {
+                repository.getReviewsForProfesor(profesor.name).collect { reviews ->
+                    _uiState.value = _uiState.value.copy(profesorReviews = reviews)
+                }
             }
-        }
-        viewModelScope.launch {
-            repository.getBloquesForProfesor(profesor).collect { bloques ->
+            repository.getBloquesForProfesor(profesor, userPreferences.value.selectedPeriodo).collect { bloques ->
                 _uiState.value = _uiState.value.copy(profesorBloques = bloques)
             }
         }

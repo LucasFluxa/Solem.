@@ -46,7 +46,7 @@ interface UsmDataRepository {
     fun getBloquesByParaleloId(paraleloId: String): Flow<List<BloqueHorarioEntity>>
     fun getBloquesByParaleloIdOrSiglaParalelo(paraleloId: String, sigla: String, paralelo: String): Flow<List<BloqueHorarioEntity>>
     fun getBloquesByProfesor(profesorName: String): Flow<List<BloqueHorarioEntity>>
-    fun getBloquesForProfesor(profesor: ProfesorEntity): Flow<List<BloqueHorarioEntity>>
+    fun getBloquesForProfesor(profesor: ProfesorEntity, periodo: String): Flow<List<BloqueHorarioEntity>>
     fun getBloquesByCampus(campus: String): Flow<List<BloqueHorarioEntity>>
     fun getBloquesByCampusAndPeriodo(campus: String, periodo: String): Flow<List<BloqueHorarioEntity>>
     fun getBloquesBySiglas(siglas: List<String>): Flow<List<BloqueHorarioEntity>>

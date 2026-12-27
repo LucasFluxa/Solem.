@@ -167,7 +167,8 @@ class HorarioViewModel(
                         val bParClean = b.paralelo.replace("P", "").trim()
                         val paraleloMatch = (b.paralelo.equals(insc.paralelo, ignoreCase = true) || parClean == bParClean)
                         val campusMatch = b.campus.isNullOrBlank() || b.campus.equals(insc.campus, ignoreCase = true) || b.campus.contains(insc.campus, ignoreCase = true) || insc.campus.contains(b.campus, ignoreCase = true)
-                        val periodoMatch = (b.periodo.isBlank() || b.periodo.equals(insc.periodo, ignoreCase = true) || b.periodo.equals(prefs.selectedPeriodo, ignoreCase = true))
+                        val periodoMatch = insc.periodo.equals(prefs.selectedPeriodo, ignoreCase = true) &&
+                                (b.periodo.isBlank() || b.periodo.equals(insc.periodo, ignoreCase = true))
                         siglaMatch && paraleloMatch && campusMatch && periodoMatch
                     }
                 }.map { b: BloqueHorarioEntity ->

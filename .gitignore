@@ -23,3 +23,7 @@ app/build/
 correcta-extraccion/
 horario-usm-main/
 test.kts
+
+# Scraper
+__pycache__/
+*.tmp

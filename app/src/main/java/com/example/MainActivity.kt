@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import com.example.ui.updater.UpdateChecker
@@ -65,9 +66,8 @@ class MainActivity : ComponentActivity() {
         com.example.data.worker.DataSyncWorker.schedulePeriodicSync(applicationContext)
 
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            if (!repository.isDataAvailable()) {
-                repository.syncAllData(false)
-            }
+            // Revisa en cada arranque; solo descarga si hay datos más nuevos
+            repository.syncAllData(false)
         }
 
         setContent {
@@ -125,6 +125,8 @@ fun SolemApp(
         factory = HorarioViewModel.provideFactory(repository, userPreferencesRepository)
     )
 
+    com.example.notification.ClassReminderScheduler(horarioViewModel)
+
     Scaffold(
         containerColor = SolemBackground,
         bottomBar = {
@@ -143,24 +145,38 @@ fun SolemApp(
         ) {
             UpdateChecker(currentVersion = BuildConfig.VERSION_NAME)
 
-            when (currentTab) {
-                SolemTab.HORARIO -> HorarioScreen(
-                    viewModel = horarioViewModel,
-                    onOpenSettings = { currentTab = SolemTab.CONFIGURACION },
-                    onNavigateToRamos = { currentTab = SolemTab.MALLA }
-                )
-                SolemTab.MALLA -> MallaScreen(
-                    viewModel = mallaViewModel,
-                    onOpenSettings = { currentTab = SolemTab.CONFIGURACION }
-                )
-                SolemTab.PROFESORES -> ProfesoresScreen(
-                    viewModel = profesoresViewModel,
-                    onOpenSettings = { currentTab = SolemTab.CONFIGURACION }
-                )
-                SolemTab.CONFIGURACION -> ConfiguracionScreen(
-                    userPreferencesRepository = userPreferencesRepository,
-                    repository = repository
-                )
+            // Cada pestaña conserva su scroll al volver
+            val estados = rememberSaveableStateHolder()
+            AnimatedContent(
+                targetState = currentTab,
+                transitionSpec = {
+                    val sentido = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { sentido * it / 6 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { -sentido * it / 6 } + fadeOut(tween(120)))
+                },
+                label = "Pestanas"
+            ) { tab ->
+                estados.SaveableStateProvider(tab) {
+                    when (tab) {
+                        SolemTab.HORARIO -> HorarioScreen(
+                            viewModel = horarioViewModel,
+                            onOpenSettings = { currentTab = SolemTab.CONFIGURACION },
+                            onNavigateToRamos = { currentTab = SolemTab.MALLA }
+                        )
+                        SolemTab.MALLA -> MallaScreen(
+                            viewModel = mallaViewModel,
+                            onOpenSettings = { currentTab = SolemTab.CONFIGURACION }
+                        )
+                        SolemTab.PROFESORES -> ProfesoresScreen(
+                            viewModel = profesoresViewModel,
+                            onOpenSettings = { currentTab = SolemTab.CONFIGURACION }
+                        )
+                        SolemTab.CONFIGURACION -> ConfiguracionScreen(
+                            userPreferencesRepository = userPreferencesRepository,
+                            repository = repository
+                        )
+                    }
+                }
             }
         }
     }

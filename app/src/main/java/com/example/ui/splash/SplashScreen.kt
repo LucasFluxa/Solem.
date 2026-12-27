@@ -30,19 +30,19 @@ fun SplashScreen(onAnimationFinished: () -> Unit) {
     
     val scale by animateFloatAsState(
         targetValue = if (startAnimation) 1.2f else 0.5f,
-        animationSpec = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
         label = "LogoScale"
     )
     
     val alpha by animateFloatAsState(
         targetValue = if (startAnimation) 1f else 0f,
-        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing),
         label = "LogoAlpha"
     )
 
     LaunchedEffect(key1 = true) {
         startAnimation = true
-        delay(1200) // Mostrar por un breve momento
+        delay(550) // Lo justo para ver la animación
         onAnimationFinished()
     }
 

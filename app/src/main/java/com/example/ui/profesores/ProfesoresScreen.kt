@@ -168,11 +168,13 @@ fun ProfesoresScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(profesores, key = { it.id }, contentType = { "profesor_card" }) { prof ->
-                        ProfesorCard(
-                            profesor = prof,
-                            blocks = emptyList(),
-                            onClick = { viewModel.selectProfesor(prof) }
-                        )
+                        Box(Modifier.animateItem()) {
+                            ProfesorCard(
+                                profesor = prof,
+                                blocks = emptyList(),
+                                onClick = { viewModel.selectProfesor(prof) }
+                            )
+                        }
                     }
                     item {
                         Spacer(modifier = Modifier.height(80.dp))

@@ -14,6 +14,14 @@ import com.example.MainActivity
 class ClassAlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        // Las alarmas se borran al reiniciar o actualizar: hay que volver a programarlas
+        if (intent.action != null) {
+            ClassNotificationHelper.rescheduleSaved(context)
+            return
+        }
+        // Deja programada la de la próxima semana; si fue cancelada, no avisa
+        val reqCode = intent.getIntExtra(ClassNotificationHelper.EXTRA_REQ_CODE, -1)
+        if (!ClassNotificationHelper.rescheduleAfterFiring(context, reqCode)) return
         val sigla = intent.getStringExtra("EXTRA_SIGLA") ?: return
         val tipo = intent.getStringExtra("EXTRA_TIPO") ?: "Clase"
         val nombre = intent.getStringExtra("EXTRA_NOMBRE") ?: ""

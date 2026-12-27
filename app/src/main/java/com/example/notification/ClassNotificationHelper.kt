@@ -7,11 +7,16 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.example.data.local.entity.BloqueHorarioEntity
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Calendar
 
 object ClassNotificationHelper {
 
     private const val TAG = "ClassNotificationHelper"
+    private const val PREFS = "class_reminders"
+    private const val KEY_ALARMS = "alarms"
+    const val EXTRA_REQ_CODE = "EXTRA_REQ_CODE"
 
     fun scheduleClassReminders(
         context: Context,
@@ -20,8 +25,6 @@ object ClassNotificationHelper {
         enabled: Boolean = true,
         minutesBefore: Int = 15
     ) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-
         // Cancelar alarmas anteriores
         cancelAllClassReminders(context)
 
@@ -30,8 +33,7 @@ object ClassNotificationHelper {
             return
         }
 
-        // Programar para cada bloque en la semana
-        val now = Calendar.getInstance()
+        val alarms = JSONArray()
 
         // Agrupar bloques consecutivos por ramo y día (ej. Bloques 1-2 juntos)
         val groupedBloques = bloques.groupBy { "${it.sigla}_${it.dia}_${it.tipo}" }
@@ -49,64 +51,65 @@ object ClassNotificationHelper {
             }
 
             val (startHour, startMinute) = getBlockStartTime(firstBlock.bloque)
-
-            val classCalendar = Calendar.getInstance().apply {
-                set(Calendar.DAY_OF_WEEK, diaSemana)
-                set(Calendar.HOUR_OF_DAY, startHour)
-                set(Calendar.MINUTE, startMinute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-                add(Calendar.MINUTE, -minutesBefore)
-            }
-
-            // Si la hora de notificación para esta semana ya pasó, programar para la próxima semana
-            if (classCalendar.before(now)) {
-                classCalendar.add(Calendar.WEEK_OF_YEAR, 1)
-            }
-
             val reqCode = (firstBlock.sigla.hashCode() * 31 + firstBlock.dia * 7 + firstBlock.bloque) and 0x7FFFFFFF
 
             val bMin = blockGroup.minOfOrNull { it.bloque } ?: 1
             val bMax = blockGroup.maxOfOrNull { it.bloque } ?: 1
             val bloqueLabel = if (bMin == bMax) "Bloque $bMin" else "Bloque $bMin-$bMax"
             val horasStr = getBlockHoursString(bMin, bMax)
-            val fullBloqueStr = "$bloqueLabel ($horasStr)"
 
-            val intent = Intent(context, ClassAlarmReceiver::class.java).apply {
-                putExtra("EXTRA_SIGLA", firstBlock.sigla)
-                putExtra("EXTRA_NOMBRE", nombresAsignaturas[firstBlock.sigla] ?: "")
-                putExtra("EXTRA_TIPO", firstBlock.tipo ?: "Cátedra")
-                putExtra("EXTRA_SALA", firstBlock.sala ?: "Sala por definir")
-                putExtra("EXTRA_BLOQUE", fullBloqueStr)
-                putExtra("EXTRA_MINUTES_BEFORE", minutesBefore)
-            }
-
-            val pendingIntent = PendingIntent.getBroadcast(
-                context,
-                reqCode,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            alarms.put(
+                JSONObject()
+                    .put("reqCode", reqCode)
+                    .put("diaSemana", diaSemana)
+                    .put("hora", startHour)
+                    .put("minuto", startMinute)
+                    .put("antes", minutesBefore)
+                    .put("sigla", firstBlock.sigla)
+                    .put("nombre", nombresAsignaturas[firstBlock.sigla] ?: "")
+                    .put("tipo", firstBlock.tipo ?: "Cátedra")
+                    .put("sala", firstBlock.sala ?: "Sala por definir")
+                    .put("bloque", "$bloqueLabel ($horasStr)")
             )
+        }
 
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setExactAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        classCalendar.timeInMillis,
-                        pendingIntent
-                    )
-                } else {
-                    alarmManager.set(
-                        AlarmManager.RTC_WAKEUP,
-                        classCalendar.timeInMillis,
-                        pendingIntent
-                    )
-                }
-                Log.d(TAG, "Recordatorio programado para ${firstBlock.sigla} (${firstBlock.tipo}) a las ${classCalendar.time}")
-            } catch (e: SecurityException) {
-                Log.w(TAG, "Permiso de alarma exacta denegado: ${e.message}")
+        // Se guardan para poder cancelarlas y reprogramarlas después
+        prefs(context).edit().putString(KEY_ALARMS, alarms.toString()).apply()
+        forEachAlarm(context) { setNextAlarm(context, it) }
+    }
+
+    /** Programa la próxima ocurrencia de cada recordatorio guardado (tras un reinicio). */
+    fun rescheduleSaved(context: Context) {
+        forEachAlarm(context) { setNextAlarm(context, it) }
+    }
+
+    /** Programa la semana siguiente de la alarma que acaba de sonar. False si ya fue cancelada. */
+    fun rescheduleAfterFiring(context: Context, reqCode: Int): Boolean {
+        var found = false
+        forEachAlarm(context) {
+            if (it.getInt("reqCode") == reqCode) {
+                found = true
+                setNextAlarm(context, it)
             }
         }
+        return found
+    }
+
+    fun cancelAllClassReminders(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        forEachAlarm(context) {
+            val pendingIntent = PendingIntent.getBroadcast(
+                context,
+                it.getInt("reqCode"),
+                Intent(context, ClassAlarmReceiver::class.java),
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pendingIntent != null) {
+                alarmManager.cancel(pendingIntent)
+                pendingIntent.cancel()
+            }
+        }
+        prefs(context).edit().remove(KEY_ALARMS).apply()
     }
 
     fun sendTestNotification(
@@ -129,8 +132,57 @@ object ClassNotificationHelper {
         )
     }
 
-    fun cancelAllClassReminders(context: Context) {
-        Log.d(TAG, "Cancelando todos los recordatorios previos de clases.")
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun forEachAlarm(context: Context, action: (JSONObject) -> Unit) {
+        val alarms = JSONArray(prefs(context).getString(KEY_ALARMS, null) ?: return)
+        for (i in 0 until alarms.length()) action(alarms.getJSONObject(i))
+    }
+
+    private fun setNextAlarm(context: Context, alarm: JSONObject) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val now = Calendar.getInstance()
+        val trigger = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_WEEK, alarm.getInt("diaSemana"))
+            set(Calendar.HOUR_OF_DAY, alarm.getInt("hora"))
+            set(Calendar.MINUTE, alarm.getInt("minuto"))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.MINUTE, -alarm.getInt("antes"))
+        }
+        // Si la hora de esta semana ya pasó (o es ahora), queda para la próxima
+        if (!trigger.after(now)) {
+            trigger.add(Calendar.WEEK_OF_YEAR, 1)
+        }
+
+        val reqCode = alarm.getInt("reqCode")
+        val intent = Intent(context, ClassAlarmReceiver::class.java).apply {
+            putExtra(EXTRA_REQ_CODE, reqCode)
+            putExtra("EXTRA_SIGLA", alarm.getString("sigla"))
+            putExtra("EXTRA_NOMBRE", alarm.getString("nombre"))
+            putExtra("EXTRA_TIPO", alarm.getString("tipo"))
+            putExtra("EXTRA_SALA", alarm.getString("sala"))
+            putExtra("EXTRA_BLOQUE", alarm.getString("bloque"))
+            putExtra("EXTRA_MINUTES_BEFORE", alarm.getInt("antes"))
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger.timeInMillis, pendingIntent)
+            } else {
+                alarmManager.setExact(AlarmManager.RTC_WAKEUP, trigger.timeInMillis, pendingIntent)
+            }
+        } catch (e: SecurityException) {
+            // Sin permiso de alarma exacta: mejor un aviso aproximado que ninguno
+            Log.w(TAG, "Permiso de alarma exacta denegado: ${e.message}")
+            alarmManager.set(AlarmManager.RTC_WAKEUP, trigger.timeInMillis, pendingIntent)
+        }
     }
 
     private fun getBlockStartTime(bloque: Int): Pair<Int, Int> = when (bloque) {
